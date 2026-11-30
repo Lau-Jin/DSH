@@ -228,6 +228,51 @@ function main() {
     ok(`改名文件旧包名残留 0 处`);
   }
 
+  // 依赖闭包校验：包内每个包的 dependencies 都必须能在包内解析到。
+  // 1.8.1 的教训：fast-csv 带了、但它自己的 @fast-csv/format 没带 →
+  // 装完运行时报 "Cannot find module '@fast-csv/format'"，绩效表功能整个不可用，
+  // 而且是**装完才发现**（门禁只查文件在不在，查不出依赖缺不缺）。这里提前拦。
+  {
+    const modsDir = path.join(dst, 'node_modules');
+    const missing = [];
+    const seen = new Set();
+    const resolveDep = (fromDir, dep) => {
+      let dir = fromDir;
+      for (;;) {
+        const cand = path.join(dir, 'node_modules', dep);
+        if (fs.existsSync(cand)) return cand;
+        const up = path.dirname(dir);
+        if (up === dir || !dir.startsWith(modsDir)) return null;
+        dir = up;
+      }
+    };
+    const visit = (pkgDir) => {
+      let json;
+      try { json = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')); } catch { return; }
+      for (const dep of Object.keys(json.dependencies || {})) {
+        const found = resolveDep(pkgDir, dep);
+        if (!found) { missing.push(`${json.name || pkgDir} → ${dep}`); continue; }
+        if (seen.has(found)) continue;
+        seen.add(found);
+        visit(found);
+      }
+    };
+    for (const entry of fs.readdirSync(modsDir)) {
+      if (entry.startsWith('.')) continue;
+      const full = path.join(modsDir, entry);
+      if (!fs.statSync(full).isDirectory()) continue;
+      if (entry.startsWith('@')) {
+        for (const sub of fs.readdirSync(full)) visit(path.join(full, sub));
+      } else {
+        visit(full);
+      }
+    }
+    if (missing.length) {
+      fail(`依赖闭包不完整（装完会报 Cannot find module）：\n  ${missing.slice(0, 25).join('\n  ')}`);
+    }
+    ok(`依赖闭包完整（${seen.size} 个包的所有 dependencies 都能在包内解析）`);
+  }
+
   // npm pack 实际打包清单：拦截 .cache / 运行时配置 / node_modules
   console.log('  npm pack --dry-run …');
   const packOut = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: dst, encoding: 'utf8', shell: true });
