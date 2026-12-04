@@ -5,7 +5,8 @@
 
 | 项目 | 值 |
 |---|---|
-| 版本 | **v3.3.0** | **统一上下文整合**（新工具 `session_index_context`，工具数 18 → **19**）：传当前任务 `query` 或当前 `sessionId`，一次返回相关历史会话（带「为什么相关」与结论）+ 已确认记忆 + **该加载的技能（规范）** + 未完成事项 + 涉及路径，并产出可直接使用的 Markdown —— 解决「工具多到记不住、于是什么都不关联」。**检索连通技能**：`session_index_search` 现在把技能文件（SKILL.md + references/*.md）也纳入候选（`kind: "skill"`，带 `skill/file/line`），要求与内容一起可搜。**预算保护**：后段先占额度，会话段只用剩余空间（砍的顺序 路径 → 未完成 → 记忆，技能最后保留；实测 800 字预算下技能段仍在）。面板新增默认页「**上下文**」（`GET /api/context`，与工具同源，可一键复制 Markdown）。新增 `lib/context.mjs`、`test-context.mjs` 19 项；panel 100 → 103、smoke 107 → 112。 |
+| 版本 | **v3.3.1** | 把「整合上下文」接进**自动注入链路**：`session-context` / `catch-up` / `resume-topic` 三个提示词以前只给 brief（结论 + 记忆），现在改用同一份 `buildContext` —— 自动注入时就把**技能规范、未完成事项、涉及路径**一并带上（否则 agent 只看到历史结论、看不到要求，仍是「什么都不关联」）。`initialize` 的 `instructions` 与资源 `session-index://guide` 同步改为「开干前先调 `session_index_context`」，并说明检索结果里 `kind: "skill"` 是技能文件。 |
+| **v3.3.0** | **统一上下文整合**（新工具 `session_index_context`，工具数 18 → **19**）：传当前任务 `query` 或当前 `sessionId`，一次返回相关历史会话（带「为什么相关」与结论）+ 已确认记忆 + **该加载的技能（规范）** + 未完成事项 + 涉及路径，并产出可直接使用的 Markdown —— 解决「工具多到记不住、于是什么都不关联」。**检索连通技能**：`session_index_search` 现在把技能文件（SKILL.md + references/*.md）也纳入候选（`kind: "skill"`，带 `skill/file/line`），要求与内容一起可搜。**预算保护**：后段先占额度，会话段只用剩余空间（砍的顺序 路径 → 未完成 → 记忆，技能最后保留；实测 800 字预算下技能段仍在）。面板新增默认页「**上下文**」（`GET /api/context`，与工具同源，可一键复制 Markdown）。新增 `lib/context.mjs`、`test-context.mjs` 19 项；panel 100 → 103、smoke 107 → 112。 |
 | **v3.2.1** | 技能检索的文档补齐 + 一处实测修正：HTTP 端到端发现「导到**自定义根**的技能不会出现在清单里」—— 因为自定义根本来就不在默认扫描范围；现在补上环境变量 `SESSION_INDEX_SKILL_ROOTS` 的用法说明与回归测试（`test-skills` 23 → 25）。README 与手册补齐扫描的技能根清单、导入的覆盖规则、以及 `session_index_skills` 的用法示例。代码行为不变（自定义根一直支持该环境变量）。 |
 | **v3.2.0** | **技能文件检索**（新工具 `session_index_skills`，工具数 17 → **18**）：这台机器的技能散在多个根里（同一份 `debug-helper` 同时在 `.dsh/skills`/`.agents/skills`/`.codebuddy/skills`），现在**合并成一份清单**（同名只留一条，标出全部来源根与主副本）；可在**技能文件**（SKILL.md + references/*.md）里做文件级检索（带文件路径与行号）；可从**目录或 zip 导入**技能到 DSH 技能根（同名默认不覆盖）。新增 `lib/skills.mjs`、`GET /api/skills`、`GET /api/skills/search`、`POST /api/skills/import`（写操作带 `X-Session-Index-Sync` 头防 CSRF），面板新增「技能」页签。合并后的清单落盘到索引目录 `skills.json`。新增 `test-skills.mjs` 23 项。 |
 | **v3.1.1** | 未完成事项抽取去误判：**引号里的文字不再参与语气判定** —— 「现在做面板「待办」页签」这类计划陈述里的「待办」只是被引用的界面名，此前会被当成待办（实测真实索引里有 2 条这样的假阳性）。用真实索引重建后 71 条待办里这类消失。`test-v3` 33 → 41。 |
@@ -262,7 +263,7 @@ HTTP 通道把这三层依赖全部去掉，而且**和 agent 用的是同一份
 ### 手工验证（不用开面板）
 
 ```bash
-curl http://127.0.0.1:8799/api/health        # 应返回 {"ok":true,"service":"dsh-session-index","version":"3.3.0"}
+curl http://127.0.0.1:8799/api/health        # 应返回 {"ok":true,"service":"dsh-session-index","version":"3.3.1"}
 curl "http://127.0.0.1:8799/api/list?limit=3"
 curl "http://127.0.0.1:8799/api/search?q=%E6%8F%92%E4%BB%B6"
 curl "http://127.0.0.1:8799/api/card?id=<会话id>"
@@ -288,7 +289,7 @@ curl "http://127.0.0.1:8799/api/card?id=<会话id>"
 | `http-access.log` | 面板**到底请求了什么**、Origin 是什么、拿到什么状态码 | 有 `/api/list` 且 `status=200` → 服务端没问题；**没有它** → 请求没发出去或被探活超时掐了；`status=403` → 被跨源策略挡了（看 `origin=` 值） |
 | `host-half.log` | 宿主半身有没有加载、命令有没有注册 | 没有 `apply` 行 = 那一行压根没被 DSH 加载；有 `apply` 没 `command registered` = `commands` 服务没就位 |
 
-**一个已修的典型根因（v3.3.0）**：同步模块用 `execFileSync` 跑 git → **阻塞整个 MCP 进程**，
+**一个已修的典型根因（v3.3.1）**：同步模块用 `execFileSync` 跑 git → **阻塞整个 MCP 进程**，
 面板探活（`/api/health`）超时 → 报「没有找到本地服务」→ 面板空白。
 特征是 `http-access.log` 里**面板的 health 请求被排到几秒之后才记录**（排队等 git 结束）。
 现在 git 全异步，慢远端在后台跑，面板 6ms 内就有响应。
@@ -506,8 +507,8 @@ node tools/push-doc.mjs --from-workbuddy --seed         # 只记状态基线，�
 | 官方按需插件 | 有显式**更新**（版本或开发链接来源不同时） |
 | **本地路径 / `link:` / 压缩包安装的** | **不显示版本区块**，文档写明「通过卸载后重新安装升级」 |
 
-**本机当前是 npm registry 来源**（2026-11-18 v3.3.0 发布后切回）：profile 依赖是
-`"dsh-session-index-lau": "^3.3.0"`，属于上表第一行 —— 插件页**有「版本」区块与「更新」按钮**，
+**本机当前是 npm registry 来源**（2026-11-18 v3.3.1 发布后切回）：profile 依赖是
+`"dsh-session-index-lau": "^3.3.1"`，属于上表第一行 —— 插件页**有「版本」区块与「更新」按钮**，
 以后发新版后**点更新即可，不需要卸载重装**；命令行 `pnpm update dsh-session-index-lau` 与点按钮同一条路。
 
 > ⚠ 切回 npm 后，改本机代码**不再即时生效**：要走「改仓库 → 发布 npm → 插件页更新 →
@@ -566,8 +567,8 @@ node smoke.mjs                   # 端到端自测（含标准形态断言）
 
 | 文件 | 内容 | 用途 |
 |---|---|---|
-| `dist/dsh-session-index-v3.3.0.zip` | 全部源码 + 清单 + 文档 + 手册 + 脚本 + `MANIFEST.json` + `INSTALL.md` | 完整分发，按标准流程 `pnpm add` 安装 |
-| `dist/session-index-skill-v3.3.0.zip` | 根 `SKILL.md` + 说明 | 直接导入 DSH「MCP 与技能」 |
+| `dist/dsh-session-index-v3.3.1.zip` | 全部源码 + 清单 + 文档 + 手册 + 脚本 + `MANIFEST.json` + `INSTALL.md` | 完整分发，按标准流程 `pnpm add` 安装 |
+| `dist/session-index-skill-v3.3.1.zip` | 根 `SKILL.md` + 说明 | 直接导入 DSH「MCP 与技能」 |
 
 包内**排除**：索引分片 `*.jsonl.gz`、`meta/cards/notes/vectors.json`、备份与临时文件、已有 zip。
 已验证包内无任何会话数据与密钥，可安全分发。也可调 MCP 工具 `session_index_package` 触发打包。

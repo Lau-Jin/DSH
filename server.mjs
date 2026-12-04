@@ -33,7 +33,7 @@ import { pack, packAll, listPacks } from './lib/pack.mjs';
 import { stageConfig, buildStageDocument, stageToken, bridgeOverview, findDuplicate, postStage, StageError } from './lib/stage.mjs';
 
 const { sessionsRoot, indexDir, workbuddyProjectsDir } = defaultPaths();
-const VERSION = '3.3.0';
+const VERSION = '3.3.1';
 const SUPPORTED_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 const log = (...parts) => process.stderr.write(`[dsh-session-index] ${parts.join(' ')}\n`);
 
@@ -1459,22 +1459,31 @@ const GUIDE_TEXT = `# dsh-session-index 使用说明
 索引由服务在后台自动建立；新会话由文件事件自动识别，无需重启 DSH。
 
 ## 何时用哪个工具
-- 会话开始 / 提到「之前、上次、继续、记得」：先调 session_index_brief。
+- **开干前 / 提到「之前、上次、继续、记得」：先调 session_index_context** ——
+  一次整合相关历史会话（带「为什么相关」）+ 长期记忆 + **该遵守的技能规范** + 未完成事项 + 涉及路径，
+  产出可直接使用的 Markdown。只要结论速览用 session_index_brief。
 - 找具体报错/命令：session_index_search（默认语义检索，只返回片段）。
+  **结果里 kind: "skill" 表示命中的是技能文件**（要求/规范所在），要遵守就按 skill + file 读全文。
 - 看会话脉络：session_index_get 不传序号；取原文传 seqs / seqFrom / seqTo。
 - 找关联会话：session_index_related；父子派生：session_index_thread。
 - 列会话 / 按应用过滤：session_index_list（app = dsh / workbuddy / all）。
+- 有哪些技能 / 技能里写了什么 / 导入新技能：session_index_skills（roots / list / search / import；
+  多个技能根会合并成一份清单，同名只留一条并标出所有来源根）。
 - 沉淀结论：session_index_remember；召回：session_index_recall；归档：session_index_forget。
+- 我还有什么没做完：session_index_todos；接着上次干：session_index_resume。
+- 索引不对劲先体检：session_index_doctor（fix:true 只清安全项）。
 - 打包分发：session_index_package（plugin / skill / all，自动生成 zip）。
 - 查看索引与自动维护状态：session_index_status（autoIndex.watch 可看事件监听状态）。
 - 会话整理成文档送进思源：session_index_stage（两步确认，只投递到「待入库」）。
 - 探测思源桥服务与队列：session_index_stage {status:true}（只读）。
 
 ## 铁律
-1. 逐级放大：brief → related/thread → search(片段) → get(原文)。
+1. 逐级放大：**context(整合) → brief(速览) → related/thread → search(片段) → get(原文)**。
 2. 不要直接读取 ~/.dsh/sessions 下的 .zstd 源文件。
 3. 关键决策请用 search/get 回原文核对，会话卡只是规则抽取的导航摘要。
 4. 语义检索默认排除系统注入快照；排查框架行为时才加 includeSystem: true。
+5. 技能里的要求（红线、验收清单、参数语义）与会话内容**同等重要**：
+   搜索会一并命中（kind:"skill"），别只看会话结果就下结论。
 
 ## 自动行为
 - 启动时若索引缺失，后台子进程自动全量构建，不阻塞 MCP 握手。
@@ -1487,8 +1496,10 @@ const GUIDE_TEXT = `# dsh-session-index 使用说明
 
 const INSTRUCTIONS = [
   '你是 DSH/WorkBuddy 全会话索引助手。索引在后台自动建立与增量刷新，新会话无需重启即可识别，通常无需调用 refresh。',
-  '会话开始或用户提到「之前/上次/继续/记得」时，先调 session_index_brief 接上跨会话结论与长期记忆。',
-  '找具体报错或命令用 session_index_search（默认语义检索，只返回片段）；看完整原文用 session_index_get 传 seqs。',
+  '开干前先调 session_index_context（传当前任务 query 或当前 sessionId）：它一次整合相关历史会话、长期记忆、'
+  + '**该遵守的技能规范**、未完成事项与涉及路径，避免「什么都不关联」；只要结论速览再用 session_index_brief。',
+  '找具体报错或命令用 session_index_search（默认语义检索，只返回片段）；结果里 kind:"skill" 是技能文件（规范所在），'
+  + '要遵守就按 skill + file 读全文；看完整原文用 session_index_get 传 seqs。',
   '有新结论时用 session_index_remember 沉淀；需要分发时用 session_index_package 自动打包。',
   '要把会话整理成文档送进思源笔记时，用 session_index_stage：先不带 confirmToken 预览，用户确认后原样回传 confirmWith 才投递到「待入库」；绝不自动写库。',
   '完整说明见资源 session-index://guide，不要直接读取 .zstd 源会话文件。',
@@ -1541,26 +1552,32 @@ function buildPromptText(name, args = {}) {
   const q = name === 'resume-topic' ? String(args.topic || '') : String(args.query || '');
   const limit = name === 'catch-up' ? 5 : clamp(args.limit, 1, 15, 8);
   const status = toolStatus();
-  const brief = toolBrief({ query: q || undefined, limit, maxChars: 5000, includeMemory: true });
-  const related = q ? toolRelated({ query: q, limit: 4 }) : null;
+  // 用**统一上下文**（会话 + 记忆 + 技能 + 未完成 + 路径）而不是只给 brief：
+  // 这份提示词是自动注入的，注入时就要把「该遵守的规范」一起带上，
+  // 否则 agent 只看到历史结论、看不到技能里的要求 —— 又变成「什么都不关联」。
+  const ctx = buildContext({
+    cardsDoc: freshCards(),
+    notesDoc: freshNotes(),
+    query: q || undefined,
+    limit,
+    maxChars: name === 'catch-up' ? 3500 : 7000,
+  });
+  // buildContext 自带一个 H1（「# 上下文 · …」），这里换成文档标题，
+  // 把它的正文（来源行 + 各段）挂在下面，避免两个一级标题。
+  const ctxBody = ctx.context.replace(/^# [^\n]*\n/, '');
   const lines = [
     '# 跨会话上下文（dsh-session-index 自动生成）', '',
-    `已索引 ${status.indexedSessions} 个会话 ${JSON.stringify(status.byApp)} / ${status.crossSessionCards} 张会话卡 / ${status.activeMemories} 条长期记忆。`,
-    '', '## 长期记忆（优先遵守）',
-    ...(brief.memories.length ? brief.memories.map((m) => `- [${m.type} · 重要度 ${m.importance}] ${m.text}`) : ['- （暂无，可用 session_index_remember 写入）']),
-    '', `## 历史会话结论${q ? `（主题：${q}）` : ''}`,
-    ...(brief.returned ? brief.sessions.flatMap((s) => [
-      `### [${s.app}] ${s.title}`,
-      ...(s.decisions || []).map((d) => `- ${d}`),
-      ...(s.sharedPaths || []).slice(0, 2).map((p) => `- 涉及路径：${p}`),
-    ]) : ['- （无相关历史）']),
-  ];
-  if (related?.returned) lines.push('', '## 相关会话', ...related.related.map((r) => `- ${r.title} — ${(r.reasons || []).join('；')}`));
-  lines.push('', '## 使用约定',
+    `> 已索引 ${status.indexedSessions} 个会话 ${JSON.stringify(status.byApp)}`
+    + ` / ${status.crossSessionCards} 张会话卡 / ${status.activeMemories} 条长期记忆`, '',
+    ctxBody, '',
+    '## 使用约定',
     '- 以上只是导航摘要，关键决策请用 session_index_search / session_index_get 回原文核对。',
-    '- 逐级放大：brief → related/thread → search（片段）→ get（原文）。',
+    '- 需要更完整的整合视图：session_index_context（可传当前任务 query / sessionId）。',
+    '- 逐级放大：context → brief → related/thread → search（片段）→ get（原文）。',
+    '- 结果里 kind:"skill" 表示命中的是技能文件（要求/规范所在），要遵守就按 skill + file 读全文。',
     '- 不要直接读取 ~/.dsh/sessions 下的 .zstd 源文件。',
-    '- 有新结论时调用 session_index_remember 写入长期记忆。');
+    '- 有新结论时调用 session_index_remember 写入长期记忆。',
+  ];
   return lines.join('\n');
 }
 
