@@ -56,7 +56,7 @@ const PLUGINS = {
 };
 
 /** 同步时跳过的目录/文件（运行时产物与开发资料，绝不进发布副本） */
-const COPY_EXCLUDE = new Set(['node_modules', '.git', '.cache', '.perf-backup', '.workbuddy', 'docs', 'dist', 'pnpm-lock.yaml',
+const COPY_EXCLUDE = new Set(['node_modules', '.git', '.cache', '.perf-backup', '.workbuddy', 'docs', 'dist', 'pnpm-lock.yaml', '.backup-sql-fix', '.audit-before.json', '.audit-after.json', '.audit-final.json',
   // 发布工具本身（tools/publish/）：它跟着仓库走版本，但不该进 npm 包
   'publish']);
 const TEXT_EXT = /\.(js|mjs|cjs|json|ya?ml|md|html|txt|sh|vbs|cmd|command|svg)$/i;
@@ -64,14 +64,19 @@ const TEXT_EXT = /\.(js|mjs|cjs|json|ya?ml|md|html|txt|sh|vbs|cmd|command|svg)$/
 function fail(msg) { console.error(`\n✗ FAIL ${msg}`); process.exit(1); }
 function ok(msg) { console.log(`✓ ${msg}`); }
 
-function walk(dir, base = '', out = [], excludes = COPY_EXCLUDE) {
+/**
+ * 递归收集要复制的文件。
+ * `include` 用来「把全局排除的目录按插件额外带上」（例如 docs/ 在 files 清单里是要随包分发的）。
+ */
+function walk(dir, base = '', out = [], excludes = COPY_EXCLUDE, include = null) {
   for (const name of fs.readdirSync(dir)) {
     const full = path.join(dir, name);
     const rel = base ? `${base}/${name}` : name;
     const st = fs.statSync(full);
     if (st.isDirectory()) {
-      if (!excludes.has(name)) walk(full, rel, out, excludes);
-    } else if (!excludes.has(name)) out.push({ full, rel });
+      if (include && include.has(name)) walk(full, rel, out, new Set(), include);
+      else if (!excludes.has(name)) walk(full, rel, out, excludes, include);
+    } else if (!excludes.has(name) || (include && include.has(name))) out.push({ full, rel });
   }
   return out;
 }
@@ -138,7 +143,7 @@ function main() {
   if (!checkOnly) {
     // ---- 同步 ----
     if (!fs.existsSync(dst)) fail(`发布副本不存在：${dst}（首次发布请手工创建）`);
-    const files = walk(src);
+    const files = walk(src, '', [], COPY_EXCLUDE, cfg.extraIncludes ? new Set(cfg.extraIncludes) : null);
     let copied = 0;
     for (const f of files) {
       const target = path.join(dst, f.rel);
@@ -232,6 +237,10 @@ function main() {
   // 1.8.1 的教训：fast-csv 带了、但它自己的 @fast-csv/format 没带 →
   // 装完运行时报 "Cannot find module '@fast-csv/format'"，绩效表功能整个不可用，
   // 而且是**装完才发现**（门禁只查文件在不在，查不出依赖缺不缺）。这里提前拦。
+  // 零依赖插件没有 node_modules：直接跳过（否则 readdirSync 会 ENOENT 把发布卡死）
+  if (!fs.existsSync(path.join(dst, 'node_modules'))) {
+    ok('零依赖插件，跳过依赖闭包校验');
+  } else
   {
     const modsDir = path.join(dst, 'node_modules');
     const missing = [];
