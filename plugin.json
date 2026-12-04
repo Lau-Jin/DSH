@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-index",
-  "version": "3.2.1",
+  "version": "3.3.0",
   "icon": "icon.svg",
   "displayName": {
     "zh": "全会话索引与跨会话记忆",
@@ -75,9 +75,10 @@
       "instructions",
       "listChanged"
     ],
-    "toolCount": 18,
+    "toolCount": 19,
     "tools": [
       "session_index_status",
+      "session_index_context",
       "session_index_brief",
       "session_index_list",
       "session_index_related",
@@ -132,8 +133,8 @@
   },
   "packages": {
     "directory": "dist",
-    "plugin": "dsh-session-index-v3.2.1.zip",
-    "skill": "session-index-skill-v3.2.1.zip",
+    "plugin": "dsh-session-index-v3.3.0.zip",
+    "skill": "session-index-skill-v3.3.0.zip",
     "generator": "lib/pack.mjs (zero dependency ZIP writer)",
     "contents": [
       "MANIFEST.json",

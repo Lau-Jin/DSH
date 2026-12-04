@@ -143,7 +143,8 @@ try {
 
   const listed = await request('tools/list');
   const names = (listed.result?.tools || []).map((t) => t.name);
-  check('tools/list 返回 18 个工具', names.length === 18 && names.includes('session_index_stage')
+  check('tools/list 返回 19 个工具', names.length === 19 && names.includes('session_index_stage')
+    && names.includes('session_index_context')
     && names.includes('session_index_skills')
     && names.includes('session_index_todos') && names.includes('session_index_resume') && names.includes('session_index_doctor'), `${names.length} 个`);
   check('ping', (await request('ping')).result !== undefined);
@@ -275,7 +276,7 @@ try {
     check(`resources/read ${uri.split('//')[1]}`, (r.result?.contents?.[0]?.text || '').length > 10);
   }
   const pluginJson = JSON.parse((await request('resources/read', { uri: 'session-index://plugin.json' })).result.contents[0].text);
-  check('插件清单机器可读', pluginJson.mcp?.toolCount === 18 && pluginJson.automatic?.watchNewSessions === true, `v${pluginJson.version}`);
+  check('插件清单机器可读', pluginJson.mcp?.toolCount === 19 && pluginJson.automatic?.watchNewSessions === true, `v${pluginJson.version}`);
   const cardUri = await request('resources/read', { uri: `session-index://card/${withRecords.id.slice(0, 12)}` });
   check('resources/read 单会话卡模板', (cardUri.result?.contents?.[0]?.text || '').includes('"id"'));
 
@@ -343,6 +344,25 @@ try {
   check('skills search 能在技能文件里检索',
     skillsSearch.ok === true && Array.isArray(skillsSearch.hits),
     `${skillsSearch.total} 条命中`);
+
+  // ---- v3.3：统一上下文 + 检索连通技能
+  const ctxRes = await payload(await call('session_index_context', { query: '插件', limit: 3, maxChars: 3000 }));
+  check('context 整合出上下文（会话/记忆/技能/未完成/路径）',
+    ctxRes.ok === true && Array.isArray(ctxRes.sessions) && Array.isArray(ctxRes.memories)
+    && Array.isArray(ctxRes.skills) && Array.isArray(ctxRes.openItems) && Array.isArray(ctxRes.paths),
+    JSON.stringify(ctxRes.sources));
+  check('context 给出可直接用的 Markdown',
+    typeof ctxRes.context === 'string' && ctxRes.context.includes('# 上下文'), `${ctxRes.chars} 字`);
+  const seedId = String(ctxRes.sessions[0] && ctxRes.sessions[0].id || '').slice(0, 10);
+  const bySeed = await payload(await call('session_index_context', { sessionId: seedId }));
+  check('context 按会话 id（前缀）定位', bySeed.mode === 'session' && bySeed.sessions.length >= 1, seedId);
+  const ctxEmpty = await call('session_index_context', {});
+  check('context 缺 query/sessionId 被拒', ctxEmpty.result?.isError === true);
+
+  const skillHit = await payload(await call('session_index_search', { query: '三层防护 服务器', limit: 5 }));
+  check('search 结果里含技能命中（要求与内容一起可搜）',
+    Array.isArray(skillHit.results) && skillHit.results.some((r) => r.kind === 'skill'),
+    (skillHit.results || []).map((r) => r.kind).join(','));
   check('通知通道可用（声明级）', Array.isArray(notifications), `收到 ${notifications.length} 条通知`);
 } catch (err) {
   check('冒烟流程', false, err.message);

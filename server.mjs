@@ -25,6 +25,7 @@ import { relatedTo, matchQuery, threadOf } from './lib/cards.mjs';
 import { projectOf, groupByProject, matches as matchesWorkspace } from './lib/workspace.mjs';
 import { extractOpenItems } from './lib/todos.mjs';
 import { listSkills, searchSkills, importSkill, writeCatalog, readCatalog } from './lib/skills.mjs';
+import { buildContext } from './lib/context.mjs';
 import { loadNotes, saveNotes, addNote, queryNotes, removeNote, noteChunks, notesStats } from './lib/notes.mjs';
 import { expandQuery, matchesQuery, rankCandidates, rrfMerge, makeSnippet } from './lib/semantic.mjs';
 import { embeddingConfig, syncVectors, vectorRank, cardChunks, vectorStats } from './lib/embedding.mjs';
@@ -32,7 +33,7 @@ import { pack, packAll, listPacks } from './lib/pack.mjs';
 import { stageConfig, buildStageDocument, stageToken, bridgeOverview, findDuplicate, postStage, StageError } from './lib/stage.mjs';
 
 const { sessionsRoot, indexDir, workbuddyProjectsDir } = defaultPaths();
-const VERSION = '3.2.1';
+const VERSION = '3.3.0';
 const SUPPORTED_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 const log = (...parts) => process.stderr.write(`[dsh-session-index] ${parts.join(' ')}\n`);
 
@@ -352,6 +353,54 @@ function cardDocs(doc, app, filter) {
       text: [c.title, ...(c.questions || []), ...(c.decisions || []), ...(c.keywords || [])].join('\n'),
     }));
 }
+/**
+ * 技能文件（SKILL.md + references/*.md）作为一类文档参与检索。
+ *
+ * 为什么：技能里写的是**要求与规范**（红线、验收清单、参数语义）——
+ * 不把它纳入检索，agent 就会漏掉「这件事必须遵守什么」，也就是用户说的
+ * 「什么都不关联」。结果里 kind='skill'，带 skill/file/line 字段。
+ *
+ * 结果按段拆（以 ## 标题为界）：整篇一条会让 BM25 被长文稀释、命中定位也粗。
+ * 读盘有 60s 缓存（技能文件不会频繁变）。
+ */
+let skillDocsCache = { at: 0, docs: [] };
+function skillDocs() {
+  const ttl = Number(process.env.SESSION_INDEX_SKILL_DOCS_TTL_MS) || 60000;
+  const now = Date.now();
+  if (skillDocsCache.docs.length && now - skillDocsCache.at < ttl) return skillDocsCache.docs;
+  const docs = [];
+  try {
+    for (const skill of listSkills().skills) {
+      for (const rel of skill.files) {
+        if (!/\.(md|markdown|txt)$/i.test(rel)) continue;
+        const full = path.join(skill.primaryPath, rel);
+        let text = '';
+        try { text = fs.readFileSync(full, 'utf8'); } catch { continue; }
+        if (text.length > 60000) text = text.slice(0, 60000);
+        const chunks = text.split(/\n(?=#{1,4} )/).slice(0, 60);
+        let offset = 0;
+        for (const chunk of chunks) {
+          const firstLine = chunk.split('\n').find((l) => l.trim()) || '';
+          docs.push({
+            kind: 'skill',
+            sessionId: `skill:${skill.name}`,
+            app: 'skill',
+            title: `${skill.name} · ${rel}`,
+            role: 'skill', t: 'skill',
+            ts: skill.updatedAt, i: docs.length,
+            skill: skill.name, file: rel,
+            line: text.slice(0, offset).split('\n').length,
+            text: chunk,
+          });
+          offset += chunk.length + 1;
+        }
+      }
+    }
+  } catch { /* 技能根读不了就不参与检索，不影响会话检索 */ }
+  skillDocsCache = { at: now, docs };
+  return docs;
+}
+
 function toSearchResult(row, eq, contextChars) {
   const it = row.item;
   const base = {
@@ -362,6 +411,8 @@ function toSearchResult(row, eq, contextChars) {
   };
   if (it.kind === 'record') {
     Object.assign(base, { sessionId: it.sessionId, seq: it.i, role: it.role, type: it.t, time: it.ts, tool: it.tool });
+  } else if (it.kind === 'skill') {
+    Object.assign(base, { sessionId: it.sessionId, skill: it.skill, file: it.file, line: it.line, time: it.ts });
   } else {
     Object.assign(base, { sessionId: it.sessionId || null, noteId: it.noteId, time: it.ts });
   }
@@ -418,14 +469,17 @@ async function toolSearch(args = {}) {
   let ranked;
   if (mode === 'keyword') {
     // 精确匹配也要算上会话卡：同步来的会话只有卡，没有本机记录
-    const keywordDocs = [...docs, ...cardCandidates];
+    const skillHits = (sessionFilter || role || type || since || until !== Number.MAX_SAFE_INTEGER)
+      ? []
+      : skillDocs().filter((d) => eq.terms.every((t) => String(d.text || '').toLowerCase().includes(t)));
+    const keywordDocs = [...docs, ...cardCandidates, ...skillHits];
     ranked = keywordDocs.map((it) => ({
       item: it,
       score: eq.terms.reduce((n, t) => n + (String(it.text || '').toLowerCase().split(t).length - 1), 0),
       matched: eq.terms,
     })).sort((a, b) => b.score - a.score || b.item.ts - a.item.ts);
   } else {
-    ranked = rankCandidates([...docs, ...noteDocs(), ...cardCandidates], eq);
+    ranked = rankCandidates([...docs, ...noteDocs(), ...cardCandidates, ...(sessionFilter || role || type || since || until !== Number.MAX_SAFE_INTEGER ? [] : skillDocs())], eq);
   }
   const cfg = embeddingConfig();
   let vectorInfo = null;
@@ -1137,6 +1191,33 @@ function toolDoctor(args = {}) {
  *   - `import`  从目录或 zip 导入技能到 DSH 技能根（同名默认不覆盖）
  *   - `catalog` 把合并后的清单写到索引目录 skills.json（面板与跨终端共用）
  */
+/**
+ * 统一上下文整合 —— 一次调用拿到「相关历史会话 + 长期记忆 + 该加载的技能 + 未完成事项 + 涉及路径」。
+ *
+ * 这是**单一入口**：插件有 19 个工具，agent 不可能每个都记得调，于是容易「什么都不关联」。
+ * 新会话开干之前先调它一次，把该遵守的规范（技能）、该接上的结论（会话卡）、
+ * 该记着的事（记忆）、还没做完的事（openItems）一次拿全。
+ */
+async function toolContext(args = {}) {
+  const query = typeof args.query === 'string' ? args.query.trim() : '';
+  const sessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+  if (!query && !sessionId) fail('要带 query（当前任务描述）或 sessionId（当前会话 id）之一');
+  return buildContext({
+    cardsDoc: freshCards(),
+    notesDoc: freshNotes(),
+    query,
+    sessionId,
+    app: args.app || 'all',
+    workspace: typeof args.workspace === 'string' ? args.workspace : '',
+    limit: args.limit,
+    memoryLimit: args.memoryLimit,
+    maxChars: args.maxChars,
+    includeSkills: args.includeSkills !== false,
+    includeMemories: args.includeMemories !== false,
+    includeOpen: args.includeOpen !== false,
+  });
+}
+
 async function toolSkills(args = {}) {
   const action = String(args.action || 'list').trim();
   const roots = listSkills().roots;
@@ -1366,6 +1447,7 @@ const HANDLERS = {
   session_index_resume: toolResume,
   session_index_doctor: toolDoctor,
   session_index_skills: toolSkills,
+  session_index_context: toolContext,
   session_index_stage: toolStage,
 };
 
@@ -1428,6 +1510,7 @@ const TOOLS = [
   { name: 'session_index_todos', description: '【跨会话未完成事项】扫最近的会话记录，抽出 TODO / 待办 / 下一步 / 还没做 / 待验证 这类没做完的事（排除「已完成」语气），按项目分组并附会话与 seq。回答「我还有什么没做完」。', inputSchema: { type: 'object', properties: { limit: { type: 'number', description: '扫多少个最近会话，默认 20' }, perSession: { type: 'number', description: '每个会话最多取几条，默认 4' }, maxItems: { type: 'number', description: '总计上限，默认 40' }, app: { type: 'string' }, workspace: { type: 'string' }, since: { type: 'number' }, refresh: { type: 'boolean', description: '现读会话分片重算（默认读卡片里预抽好的）' } }, additionalProperties: false } },
   { name: 'session_index_resume', description: '【接续包】给会话 id 或主题，产出一段可直接粘进新会话的上下文（目标 / 已有结论 / 未完成 / 涉及路径 / 关键词 / 相关记忆）。传 stage:true 可一并投递到思源桥「待入库」。', inputSchema: { type: 'object', properties: { sessionId: { type: 'string', description: '会话 id，支持前缀' }, query: { type: 'string', description: '按主题挑最相关的 1~3 个会话' }, app: { type: 'string' }, workspace: { type: 'string' }, limit: { type: 'number' }, maxChars: { type: 'number' }, stage: { type: 'boolean', description: '投递到思源桥待入库（只入队，写入仍由人在界面确认）' }, title: { type: 'string' }, notebook: { type: 'string' }, hpath: { type: 'string' }, note: { type: 'string' } }, additionalProperties: false } },
   { name: 'session_index_doctor', description: '【索引体检】检查 meta / 分片 / 卡片三者一致性、孤儿分片、空分片、临时残留、备份堆积、体积与自动维护状态。fix=true 只清确定安全的东西（1 小时前的临时文件与孤儿分片、只留最近 5 份 notes 备份）。', inputSchema: { type: 'object', properties: { fix: { type: 'boolean' } }, additionalProperties: false } },
+  { name: 'session_index_context', description: '【统一上下文整合 · 建议开干前先调】把「相关历史会话 + 长期记忆 + 该加载的技能（规范）+ 未完成事项 + 涉及路径」一次整合成可直接使用的上下文包，附带「为什么相关」。传 query（当前任务）或 sessionId（当前会话）定位；不带 query 时按最近会话 + 全部记忆 + 已装技能给全景。', inputSchema: { type: 'object', properties: { query: { type: 'string', description: '当前任务描述' }, sessionId: { type: 'string', description: '当前会话 id（支持前缀）' }, app: { type: 'string' }, workspace: { type: 'string' }, limit: { type: 'number' }, memoryLimit: { type: 'number' }, maxChars: { type: 'number' }, includeSkills: { type: 'boolean' }, includeMemories: { type: 'boolean' }, includeOpen: { type: 'boolean' } }, additionalProperties: false } },
   { name: 'session_index_skills', description: '【技能文件检索】查看这台机器上有哪些 skill（多个技能根会**合并成一份清单**，同名只留一条并标出所有来源根）、在技能文件（SKILL.md + references/*.md）里做文件级检索、从目录或 zip 导入技能到 DSH 技能根，并把合并后的清单写进索引目录 skills.json。action: roots/list/search/import/catalog。', inputSchema: { type: 'object', properties: { action: { type: 'string', description: 'roots / list（默认）/ search / import / catalog' }, query: { type: 'string' }, source: { type: 'string', description: 'import 用：目录或 .zip 路径' }, targetRoot: { type: 'string', description: 'import 用：目标技能根，默认 ~/.dsh/skills' }, name: { type: 'string', description: 'import 用：覆盖导入后的技能名' }, overwrite: { type: 'boolean', description: 'import 用：同名是否覆盖（默认否）' }, limit: { type: 'number' } }, additionalProperties: false } },
   { name: 'session_index_refresh', description: '手动立即刷新索引。注意：新会话已由文件事件自动识别，通常无需调用；仅改抽取规则或需即时生效时用。', inputSchema: { type: 'object', properties: { force: { type: 'boolean' } }, additionalProperties: false } },
   { name: 'session_index_stage', description: '【会话整理 → 思源桥待入库】把会话卡/结论/检索片段整理成 Markdown 文档。两步确认：不带 confirmToken 只返回预览与令牌，原样回传 confirmWith 才投递到思源桥 /api/stage；绝不自动写入思源笔记库。支持指定会话、主题、模板、落点与去重。status=true 只读探测服务与队列。', inputSchema: { type: 'object', properties: { status: { type: 'boolean', description: '只读：探测思源桥服务与待入库队列' }, query: { type: 'string', description: '主题词，按主题聚合会话' }, sessionIds: { type: 'array', items: { type: 'string' }, description: '指定会话 id（支持前缀），不传则按最近/主题取' }, app: { type: 'string', description: 'dsh / workbuddy / all' }, workspace: { type: 'string' }, since: { type: 'number' }, until: { type: 'number' }, template: { type: 'string', description: 'brief(默认) / decisions / detail' }, title: { type: 'string', description: '自定义文档标题；确认时请回传预览给出的 title' }, notebook: { type: 'string' }, hpath: { type: 'string', description: '目标目录，默认 /会话札记/思源' }, note: { type: 'string' }, limit: { type: 'number' }, maxChars: { type: 'number' }, confirmToken: { type: 'string', description: '预览返回的令牌；带上且匹配才真正投递' } }, additionalProperties: false } },

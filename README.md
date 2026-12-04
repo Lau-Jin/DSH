@@ -5,7 +5,8 @@
 
 | 项目 | 值 |
 |---|---|
-| 版本 | **v3.2.1** | 技能检索的文档补齐 + 一处实测修正：HTTP 端到端发现「导到**自定义根**的技能不会出现在清单里」—— 因为自定义根本来就不在默认扫描范围；现在补上环境变量 `SESSION_INDEX_SKILL_ROOTS` 的用法说明与回归测试（`test-skills` 23 → 25）。README 与手册补齐扫描的技能根清单、导入的覆盖规则、以及 `session_index_skills` 的用法示例。代码行为不变（自定义根一直支持该环境变量）。 |
+| 版本 | **v3.3.0** | **统一上下文整合**（新工具 `session_index_context`，工具数 18 → **19**）：传当前任务 `query` 或当前 `sessionId`，一次返回相关历史会话（带「为什么相关」与结论）+ 已确认记忆 + **该加载的技能（规范）** + 未完成事项 + 涉及路径，并产出可直接使用的 Markdown —— 解决「工具多到记不住、于是什么都不关联」。**检索连通技能**：`session_index_search` 现在把技能文件（SKILL.md + references/*.md）也纳入候选（`kind: "skill"`，带 `skill/file/line`），要求与内容一起可搜。**预算保护**：后段先占额度，会话段只用剩余空间（砍的顺序 路径 → 未完成 → 记忆，技能最后保留；实测 800 字预算下技能段仍在）。面板新增默认页「**上下文**」（`GET /api/context`，与工具同源，可一键复制 Markdown）。新增 `lib/context.mjs`、`test-context.mjs` 19 项；panel 100 → 103、smoke 107 → 112。 |
+| **v3.2.1** | 技能检索的文档补齐 + 一处实测修正：HTTP 端到端发现「导到**自定义根**的技能不会出现在清单里」—— 因为自定义根本来就不在默认扫描范围；现在补上环境变量 `SESSION_INDEX_SKILL_ROOTS` 的用法说明与回归测试（`test-skills` 23 → 25）。README 与手册补齐扫描的技能根清单、导入的覆盖规则、以及 `session_index_skills` 的用法示例。代码行为不变（自定义根一直支持该环境变量）。 |
 | **v3.2.0** | **技能文件检索**（新工具 `session_index_skills`，工具数 17 → **18**）：这台机器的技能散在多个根里（同一份 `debug-helper` 同时在 `.dsh/skills`/`.agents/skills`/`.codebuddy/skills`），现在**合并成一份清单**（同名只留一条，标出全部来源根与主副本）；可在**技能文件**（SKILL.md + references/*.md）里做文件级检索（带文件路径与行号）；可从**目录或 zip 导入**技能到 DSH 技能根（同名默认不覆盖）。新增 `lib/skills.mjs`、`GET /api/skills`、`GET /api/skills/search`、`POST /api/skills/import`（写操作带 `X-Session-Index-Sync` 头防 CSRF），面板新增「技能」页签。合并后的清单落盘到索引目录 `skills.json`。新增 `test-skills.mjs` 23 项。 |
 | **v3.1.1** | 未完成事项抽取去误判：**引号里的文字不再参与语气判定** —— 「现在做面板「待办」页签」这类计划陈述里的「待办」只是被引用的界面名，此前会被当成待办（实测真实索引里有 2 条这样的假阳性）。用真实索引重建后 71 条待办里这类消失。`test-v3` 33 → 41。 |
 | **v3.1.0** | **未完成事项落进卡片**（③）：`buildCard` 建卡时就把 `openItems`（最多 5 条）与 `openCount` 写进会话卡，`todos` 与面板「待办」直接读卡片、**0 解压成本**（实测 72 卡 1ms，原先现读记录约 130ms/14 会话）；老卡没有该字段时自动回落读记录，并计入 `missingPersisted` 提示跑一次全量重建。**面板新增「待办」页签**（①）：按项目分组列出未完成事项，点一条直接跳到来源会话；数据走 `GET /api/todos`（只读卡片）。**`resume` 支持一键投递**（②）：`stage: true` 把接续包/未完成事项投到思源桥「待入库」，只入队、写入仍由人在界面确认。`todos` 新增 `refresh` 参数（现读记录重算）。测试：panel 94→97、v3 33→40、smoke 100→104。 |
@@ -17,7 +18,7 @@
 | **v2.9.0** | **另一台终端「装了就能用」**：工具不再把同步来的会话当空气 —— 守卫从「只看 meta」改成「meta 或会话卡」，`list` 补上同步来的会话（标 `imported`），`get` 在本机没原文时返回会话卡形态（结论/提问/路径，不是报错），`search` 把会话卡纳入精确与语义召回，`recall` 照常召回同步来的记忆。远端地址三级解析（环境变量 → 本机已保存 → 包内 `sync.default.json`）+ **首启自举**（本地一张卡都没有时自动拉一次），新机器不用手填地址。`sync_status` 改为只读本地，远端探测拆到 `sync_probe`（面板不再每次打开都打 git 网络）。`test-sync` 40 → 51。 |
 | **v2.8.1** |
 | 运行要求 | Node **≥ 22.15**（需要 `zlib.zstdDecompressSync`） |
-| MCP 能力 | **18 个工具** / 4 个提示词 / 8 个资源 |
+| MCP 能力 | **19 个工具** / 4 个提示词 / 8 个资源 |
 | 第三方依赖 | **0**（只用 Node 标准库） |
 | 完整手册 | [`操作使用手册.html`](./操作使用手册.html)（单页 14 章，导航 / 搜索 / 一键复制） |
 
@@ -52,7 +53,7 @@ DSH 的会话存在 `~/.dsh/sessions/` 下，是**上千个独立 zstd 帧拼接
 | 行 id | 包 | 作用 |
 |---|---|---|
 | `session-index-host` | `dsh-session-index` | 宿主半身（`lib/index.mjs`）：用 `import.meta.url` 解析**真实安装目录**，把 `server.mjs` 绝对路径写进 `~/.dsh/session-index/server-path.txt`；另注册 `session-index` 斜杠命令，并往 `~/.dsh/session-index/host-half.log` 追加自诊断行 |
-| `mcp-session-index` | `@deepseek-ai/dsh-mcp-client` | MCP stdio 客户端：18 工具 / 4 提示词 / 8 资源 |
+| `mcp-session-index` | `@deepseek-ai/dsh-mcp-client` | MCP stdio 客户端：19 工具 / 4 提示词 / 8 资源 |
 
 那行配置里的 `command`、`args`、`DSH_HOME` 三处都是 `!!js` 表达式，**在 DSH 加载配置时求值**（不是安装时），
 按「显式环境变量 → 宿主记下的路径文件 → profile 标准安装位置」依次探测。
@@ -163,6 +164,7 @@ DSH 插件页装任何东西，底层都是一次 `pnpm install`。装不上时�
 | 工具 | 用途 |
 |---|---|
 | `session_index_status` | 索引与自动维护状态（含监听、下次刷新倒计时） |
+| **`session_index_context`** | **统一上下文整合（建议开干前先调）**：相关历史会话 + 长期记忆 + **该加载的技能（规范）** + 未完成事项 + 涉及路径，一次给全并附「为什么相关」；产出可直接使用的 Markdown |
 | `session_index_brief` | 跨会话结论速览；带 `query` 只取相关主题 |
 | `session_index_list` | 会话清单（标题 / 时间 / 工作区 / 应用） |
 | `session_index_related` | 相关会话 + 关联理由（共享路径 / 关键词 / 工具 / 血缘 / 同工作区） |
@@ -217,6 +219,19 @@ WorkBuddy 的 `d-WorkBuddy工作区-Tool开发-DSH` 编码目录、以及父/子
 
 可选值与计数由 `GET /api/facets` 一次给出（应用 / 项目 / 时间段），前端不用自己统计。
 
+**「上下文」页签（v3.3，默认页）**：一次整合**全体上下文** —— 相关历史会话（带「为什么相关」与结论）、
+已确认的长期记忆、**该加载的技能（规范）**、未完成事项、涉及路径。输入当前任务回车即整合，
+不输入就是最近全景；可一键复制成 Markdown 粘给 agent。数据走 `GET /api/context`，
+与 `session_index_context` 工具**同源**（同一份实现）。
+
+> 为什么把它做成默认页：插件有 19 个工具，agent 不可能每个都记得调，于是容易出现
+> **「什么都不关联」** —— 新会话既不知道历史上做过什么，也不清楚该遵守哪些要求。
+> 这一页 + `session_index_context` 就是那个「单一入口」。
+>
+> **预算保护**：历史会话那段最占地方，以前 `maxChars` 一紧就会把「技能 / 未完成」整段截掉。
+> 现在**后段先占额度**，会话段只用剩下的空间（放不下就退化成一行一条），
+> 实测 800 字预算下技能段仍在（技能排在记忆前面，砍的顺序是 路径 → 未完成 → 记忆，技能最后保留）。
+
 **「技能」页签（v3.2）**：这台机器的技能散在多个根里（同一份 `debug-helper` 同时在
 `~/.dsh/skills`、`~/.agents/skills`、`~/.codebuddy/skills`，还可能是符号链接），
 所以面板把它们**合并成一份清单**：同名只留一条，标注它出现在哪几个根、哪个是主副本。
@@ -247,7 +262,7 @@ HTTP 通道把这三层依赖全部去掉，而且**和 agent 用的是同一份
 ### 手工验证（不用开面板）
 
 ```bash
-curl http://127.0.0.1:8799/api/health        # 应返回 {"ok":true,"service":"dsh-session-index","version":"3.2.1"}
+curl http://127.0.0.1:8799/api/health        # 应返回 {"ok":true,"service":"dsh-session-index","version":"3.3.0"}
 curl "http://127.0.0.1:8799/api/list?limit=3"
 curl "http://127.0.0.1:8799/api/search?q=%E6%8F%92%E4%BB%B6"
 curl "http://127.0.0.1:8799/api/card?id=<会话id>"
@@ -273,7 +288,7 @@ curl "http://127.0.0.1:8799/api/card?id=<会话id>"
 | `http-access.log` | 面板**到底请求了什么**、Origin 是什么、拿到什么状态码 | 有 `/api/list` 且 `status=200` → 服务端没问题；**没有它** → 请求没发出去或被探活超时掐了；`status=403` → 被跨源策略挡了（看 `origin=` 值） |
 | `host-half.log` | 宿主半身有没有加载、命令有没有注册 | 没有 `apply` 行 = 那一行压根没被 DSH 加载；有 `apply` 没 `command registered` = `commands` 服务没就位 |
 
-**一个已修的典型根因（v3.2.1）**：同步模块用 `execFileSync` 跑 git → **阻塞整个 MCP 进程**，
+**一个已修的典型根因（v3.3.0）**：同步模块用 `execFileSync` 跑 git → **阻塞整个 MCP 进程**，
 面板探活（`/api/health`）超时 → 报「没有找到本地服务」→ 面板空白。
 特征是 `http-access.log` 里**面板的 health 请求被排到几秒之后才记录**（排队等 git 结束）。
 现在 git 全异步，慢远端在后台跑，面板 6ms 内就有响应。
@@ -291,7 +306,7 @@ curl "http://127.0.0.1:8799/api/card?id=<会话id>"
 ## 跨终端同步（面板 → 私有数据仓）
 
 把**会话卡 + 长期记忆**推到一个 GitHub **Private** 仓；另一台装了本插件的机器拉取合并后，
-也能搜到这台机器的历史结论与记忆。功能本身（插件、技能、面板、18 个工具）**不需要同步** ——
+也能搜到这台机器的历史结论与记忆。功能本身（插件、技能、面板、19 个工具）**不需要同步** ——
 它们随插件安装走，另一终端 `pnpm add` / 插件页安装即得。
 
 ### 面板四步
@@ -491,8 +506,8 @@ node tools/push-doc.mjs --from-workbuddy --seed         # 只记状态基线，�
 | 官方按需插件 | 有显式**更新**（版本或开发链接来源不同时） |
 | **本地路径 / `link:` / 压缩包安装的** | **不显示版本区块**，文档写明「通过卸载后重新安装升级」 |
 
-**本机当前是 npm registry 来源**（2026-11-18 v3.2.1 发布后切回）：profile 依赖是
-`"dsh-session-index-lau": "^3.2.1"`，属于上表第一行 —— 插件页**有「版本」区块与「更新」按钮**，
+**本机当前是 npm registry 来源**（2026-11-18 v3.3.0 发布后切回）：profile 依赖是
+`"dsh-session-index-lau": "^3.3.0"`，属于上表第一行 —— 插件页**有「版本」区块与「更新」按钮**，
 以后发新版后**点更新即可，不需要卸载重装**；命令行 `pnpm update dsh-session-index-lau` 与点按钮同一条路。
 
 > ⚠ 切回 npm 后，改本机代码**不再即时生效**：要走「改仓库 → 发布 npm → 插件页更新 →
@@ -551,8 +566,8 @@ node smoke.mjs                   # 端到端自测（含标准形态断言）
 
 | 文件 | 内容 | 用途 |
 |---|---|---|
-| `dist/dsh-session-index-v3.2.1.zip` | 全部源码 + 清单 + 文档 + 手册 + 脚本 + `MANIFEST.json` + `INSTALL.md` | 完整分发，按标准流程 `pnpm add` 安装 |
-| `dist/session-index-skill-v3.2.1.zip` | 根 `SKILL.md` + 说明 | 直接导入 DSH「MCP 与技能」 |
+| `dist/dsh-session-index-v3.3.0.zip` | 全部源码 + 清单 + 文档 + 手册 + 脚本 + `MANIFEST.json` + `INSTALL.md` | 完整分发，按标准流程 `pnpm add` 安装 |
+| `dist/session-index-skill-v3.3.0.zip` | 根 `SKILL.md` + 说明 | 直接导入 DSH「MCP 与技能」 |
 
 包内**排除**：索引分片 `*.jsonl.gz`、`meta/cards/notes/vectors.json`、备份与临时文件、已有 zip。
 已验证包内无任何会话数据与密钥，可安全分发。也可调 MCP 工具 `session_index_package` 触发打包。
@@ -586,7 +601,7 @@ node smoke.mjs                   # 端到端自测（含标准形态断言）
 
 ```text
 dsh-session-index/                  # 仓库根 = 插件根
-├── server.mjs                      # MCP stdio server（18 工具 / prompts / resources）
+├── server.mjs                      # MCP stdio server（19 工具 / prompts / resources）
 ├── cordis.patch.yml                # bundle patch：挂宿主行 + MCP 行（含 !!js 自解析路径）
 ├── build-index.mjs                 # 索引构建（多帧 zstd → 可检索记录 + 会话卡）
 ├── pack.mjs                        # 打包 CLI（零依赖 ZIP writer）

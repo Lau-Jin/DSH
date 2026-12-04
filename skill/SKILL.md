@@ -6,7 +6,7 @@ whenToUse: 会话开始需要了解项目历史；用户提到「之前 / 上次
 
 # 跨会话历史接入
 
-你有 `session_index_*` 系列 MCP 工具（共 **18 个**）。所有历史会话已预先建好索引，源会话文件是分帧 zstd 压缩，**不要直接去读 `~/.dsh/sessions` 下的 `.zstd` 文件**——那会重复消耗大量时间和 token。
+你有 `session_index_*` 系列 MCP 工具（共 **19 个**）。所有历史会话已预先建好索引，源会话文件是分帧 zstd 压缩，**不要直接去读 `~/.dsh/sessions` 下的 `.zstd` 文件**——那会重复消耗大量时间和 token。
 
 索引覆盖 DSH 与 WorkBuddy 两个应用的会话，`session_index_*` 的 `app` 参数可过滤 `dsh` / `workbuddy` / `all`。
 
@@ -20,6 +20,7 @@ whenToUse: 会话开始需要了解项目历史；用户提到「之前 / 上次
 
 | 需求 | 工具 |
 |---|---|
+| **开干前把上下文一次接上（推荐第一步）** | **`session_index_context`**（传当前任务 `query` 或当前 `sessionId`：相关历史会话 + 已确认记忆 + **该遵守的技能规范** + 未完成事项 + 涉及路径，附「为什么相关」，产出可直接用的 Markdown） |
 | 这事之前还在哪些会话里处理过 | `session_index_related`（传 sessionId 或 query，返回关联理由） |
 | 这个会话是不是 compact / subagent 派生出来的 | `session_index_thread`（上游祖先 + 下游派生 + 同源兄弟） |
 | 有哪些会话、标题、时间 | `session_index_list` |
@@ -41,7 +42,11 @@ whenToUse: 会话开始需要了解项目历史；用户提到「之前 / 上次
 
 ## 铁律
 
-- 顺序是 **status → brief → related/thread → search → get**；不要一上来就取全文或全库大范围搜索。
+- **开干前先调一次 `session_index_context`**（传当前任务 `query` 或当前 `sessionId`）：它把相关历史会话、
+  已确认的记忆、**该遵守的技能规范**、未完成事项、涉及路径一次整合好，避免「什么都不关联」。
+- 顺序是 **context → status → brief → related/thread → search → get**；不要一上来就取全文或全库大范围搜索。
+- `session_index_search` 的结果里 `kind: "skill"` 表示命中的是**技能文件**（要求/规范所在），
+  需要遵守就按 `skill` + `file` 去读全文。
 - 用户问「还有什么没做完 / 遗留 / 下一步」→ 用 **`session_index_todos`**，别自己翻会话。
 - 用户说「接着上次那个活继续」→ 用 **`session_index_resume`** 拿上下文包，比 brief 更直接。
 - 面板或工具报「索引/数据不对」→ 先跑 **`session_index_doctor`**，它会把问题定位到具体文件；
@@ -61,7 +66,7 @@ whenToUse: 会话开始需要了解项目历史；用户提到「之前 / 上次
 
 1. DSH → **插件页** → 粘贴仓库地址 `https://github.com/Lau-Jin/DSH` → 安装 → **完全退出 DSH 再打开**（最小化不算）。
    或命令行：`cd ~/.dsh/profiles/desktop && pnpm add dsh-session-index-lau`。
-2. 装完自动发生三件事：包内 `cordis.patch.yml` 挂上 MCP stdio 客户端（本 Skill 的 18 个工具即可用）、
+2. 装完自动发生三件事：包内 `cordis.patch.yml` 挂上 MCP stdio 客户端（本 Skill 的 19 个工具即可用）、
    宿主半身把 `server.mjs` 路径写进 `server-path.txt`、本文件被自动装到 `%USERPROFILE%\.dsh/skills\session-index\SKILL.md`。
 3. 前置：Node ≥ 22.15（需要 `zlib.zstdDecompressSync`；插件页安装会自动挑 DSH 自带的 Node）。
 

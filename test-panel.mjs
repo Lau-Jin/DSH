@@ -1,5 +1,5 @@
 /**
- * 会话检索面板（dsh-session-index v3.2.1）单测。
+ * 会话检索面板（dsh-session-index v3.3.0）单测。
  *
  * 两半各测：
  *   1. 宿主半身 `lib/index.mjs`：路径记录仍在 + 新增的 `session-index` 命令
@@ -392,6 +392,19 @@ const { runQuery: sharedQuery } = await import(pathToFileURL(path.join(ROOT, 'li
   check('http: /api/skills/search 能检索技能文件',
     skHit.code === 200 && skHit.body.ok === true && Array.isArray(skHit.body.hits),
     `${skHit.body.total} 条命中`);
+
+  // 统一上下文：会话 + 记忆 + 技能 + 未完成 + 路径（与 session_index_context 同源）
+  const ctx = handleRequest(INDEX_DIR, u('/api/context?q=' + encodeURIComponent('会话') + '&limit=3&maxChars=3000'));
+  check('http: /api/context 返回整合后的上下文',
+    ctx.code === 200 && ctx.body.ok === true && typeof ctx.body.context === 'string',
+    JSON.stringify(ctx.body.sources));
+  check('http: /api/context 含各段（会话/记忆/技能/未完成/路径）',
+    /# 上下文/.test(ctx.body.context) && /## 相关历史会话/.test(ctx.body.context)
+    && Array.isArray(ctx.body.paths) && Array.isArray(ctx.body.skills),
+    JSON.stringify(ctx.body.sources));
+  const ctxNoQ = handleRequest(INDEX_DIR, u('/api/context?limit=2'));
+  check('http: /api/context 不带 query 给全景', ctxNoQ.code === 200 && ctxNoQ.body.mode === 'recent',
+    ctxNoQ.body.mode);
   check('http: 未知路由给 404', handleRequest(INDEX_DIR, u('/nope')).code === 404);
 
   // 跨源策略：会话卡是会话元数据，公网站点与局域网默认都不许读；
